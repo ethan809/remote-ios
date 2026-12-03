@@ -1,0 +1,16 @@
+name: RemoteIOS
+options:
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  RemoteIOS:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.remoteios.viewer
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Share your screen with a browser on your local Wi-Fi.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SWIFT_VERSION: 5.0
