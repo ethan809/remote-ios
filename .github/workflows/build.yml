@@ -1,0 +1,21 @@
+name: Build unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - run: xcodebuild -project RemoteIOS.xcodeproj -scheme RemoteIOS -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/RemoteIOS.app Payload/
+          zip -qr RemoteIOS.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RemoteIOS-unsigned
+          path: RemoteIOS.ipa
