@@ -11,6 +11,7 @@ import UIKit
 final class Session: ObservableObject {
     @Published var status = "Stopped"
     @Published var count = 0
+    @Published var touch = CGPoint(x: 0.5, y: 0.5)
     @Published var address = ""
     private let queue = DispatchQueue(label: "remote.lan")
     private let context = CIContext()
@@ -19,6 +20,7 @@ final class Session: ObservableObject {
     private var last = Date.distantPast
     private var token = ""
     private var active = false
+    private let frameGate = DispatchSemaphore(value: 1)
 
     func start() {
         let code = UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -48,14 +50,16 @@ final class Session: ObservableObject {
         }
         RPScreenRecorder.shared().startCapture(handler: { [weak self] buffer, type, error in
             guard let self, type == .video, error == nil, let pixel = CMSampleBufferGetImageBuffer(buffer) else { return }
+            guard self.frameGate.wait(timeout: .now()) == .success else { return }
             self.queue.async {
-                guard self.active, Date().timeIntervalSince(self.last) >= 0.125 else { return }
+                defer { self.frameGate.signal() }
+                guard self.active, Date().timeIntervalSince(self.last) >= 1.0 / 60.0 else { return }
                 self.last = Date()
                 let image = CIImage(cvPixelBuffer: pixel)
-                let scale = min(1, 960 / max(image.extent.width, image.extent.height))
+                let scale = min(1, 720 / max(image.extent.width, image.extent.height))
                 let resized = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
                 if let cg = self.context.createCGImage(resized, from: resized.extent),
-                   let data = UIImage(cgImage: cg).jpegData(compressionQuality: 0.55) { self.jpeg = data }
+                   let data = UIImage(cgImage: cg).jpegData(compressionQuality: 0.45) { self.jpeg = data }
             }
         }, completionHandler: { [weak self] error in
             DispatchQueue.main.async {
@@ -102,6 +106,15 @@ final class Session: ObservableObject {
             send(c, "200 OK", "text/html; charset=utf-8", Data(Self.page.utf8))
         case ("GET", "/frame"):
             send(c, jpeg.isEmpty ? "503 Service Unavailable" : "200 OK", "image/jpeg", jpeg)
+        case ("POST", "/touch"):
+            let items = url.queryItems ?? []
+            guard let x = Double(items.first(where: {$0.name == "x"})?.value ?? ""),
+                  let y = Double(items.first(where: {$0.name == "y"})?.value ?? ""),
+                  x.isFinite, y.isFinite, (0...1).contains(x), (0...1).contains(y) else {
+                send(c, "400 Bad Request", "text/plain", Data()); return
+            }
+            DispatchQueue.main.async { self.touch = CGPoint(x: x, y: y) }
+            send(c, "200 OK", "text/plain", Data("OK".utf8))
         case ("POST", "/tap"):
             DispatchQueue.main.async { self.count += 1 }
             send(c, "200 OK", "text/plain", Data("OK".utf8))
@@ -138,7 +151,11 @@ final class Session: ObservableObject {
     <script>
     const key=new URLSearchParams(location.search).get('key'), q='?key='+encodeURIComponent(key);
     const img=document.getElementById('screen'), status=document.getElementById('status');
-    async function loop(){try{const r=await fetch('/frame'+q,{cache:'no-store'});if(r.ok){const old=img.src;img.src=URL.createObjectURL(await r.blob());if(old.startsWith('blob:'))URL.revokeObjectURL(old);status.textContent='Connected';}else status.textContent='Waiting for capture';}catch{status.textContent='Disconnected';}setTimeout(loop,125);}
+    async function loop(){try{const r=await fetch('/frame'+q,{cache:'no-store'});if(r.ok){const old=img.src;img.src=URL.createObjectURL(await r.blob());if(old.startsWith('blob:'))URL.revokeObjectURL(old);status.textContent='Connected';}else status.textContent='Waiting for capture';}catch{status.textContent='Disconnected';}setTimeout(loop,0);}
+    img.style.touchAction='none'; let lastTouch=0;
+    function touch(e){const r=img.getBoundingClientRect();const x=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width)),y=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));fetch('/touch'+q+'&x='+x+'&y='+y,{method:'POST'}).catch(()=>{});}
+    img.onpointerdown=e=>{img.setPointerCapture(e.pointerId);touch(e);};
+    img.onpointermove=e=>{if(e.buttons && performance.now()-lastTouch>33){lastTouch=performance.now();touch(e);}};
     document.getElementById('tap').onclick=()=>fetch('/tap'+q,{method:'POST'});loop();
     </script>
     """
@@ -159,6 +176,13 @@ struct ContentView: View {
                 Text(session.address).font(.caption).textSelection(.enabled)
                 Button("Stop sharing", role: .destructive) { session.stop() }.buttonStyle(.bordered)
             }
+            GeometryReader { geo in
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16).fill(Color.blue.opacity(0.15))
+                    Circle().fill(Color.blue).frame(width: 24,height: 24)
+                        .position(x: session.touch.x * geo.size.width, y: session.touch.y * geo.size.height)
+                }
+            }.frame(height: 110)
             Button("Demo taps: \(session.count)") { session.count += 1 }.buttonStyle(.bordered)
             Text("Only this app can be controlled. Use trusted Wi-Fi.").font(.footnote)
         }.padding().onChange(of: phase) { _, value in if value == .background { session.stop() } }
